@@ -62,7 +62,77 @@ cd .claude/skills/analyze-module && python3 run.py <top_module> \
 If `--prep` was specified, **STOP** here and report: "Ready for AI analysis.
 `pending_count` modules, `total_blocks` blocks. Run again without `--prep`."
 
-### Step 2-3: AI Analysis — Per-Module Iteration
+### Step 2-3: AI Analysis
+
+Load `analysis_plan.json`. Read `prompts/overview.md` and `prompts/block.md`.
+
+**Mode selection**: Check the `batch_eligible` field in `analysis_plan.json`:
+
+- **`batch_eligible = true`** (≤ 10 modules): Use **Section A: Batch Mode** — analyze all modules in one pass.
+- **`batch_eligible = false`** (> 10 modules): Use **Section B: Per-Module Mode** — ONE AT A TIME with incremental checkpoint.
+
+#### Shared: Similar modules optimization
+
+If a module has a `similar_to` field (e.g. `SM4_Decrypt` → `SM4_Encrypt`):
+
+1. Copy the Pass A result from the canonical module, update `one_line_func`
+   to reflect the difference (e.g. "解密" vs "加密").
+2. Copy the Pass B results, adapting descriptions as needed for the reversed
+   logic (e.g. "逆序轮密钥").
+3. Still save results for the module (checkpoint in the active mode's style).
+
+This shortcut applies in **both** modes — it reduces redundant work when
+encrypt/decrypt or similar mirrored modules share the same structure.
+
+---
+
+#### Section A: Batch Mode (Small Designs, ≤ 10 modules)
+
+When `batch_eligible` is true:
+
+1. Read the source files for **ALL** pending modules (from `file_path` in each item).
+2. For each pending module (`status == "pending"`, `is_skipped == false`):
+   a. **Pass A**: Fill the overview prompt template with actual data
+      (`{{module_name}}`, `{{port_list}}`, `{{instance_list}}`, `{{block_summaries}}`).
+      Analyze and produce the overview JSON per the schema below.
+   b. **Pass B**: For each block in the module, fill the block prompt template
+      (`{{module_name}}`, `{{module_overview}}`, `{{block_id}}`, `{{block_type}}`,
+      `{{block_code}}`). Analyze and produce the block JSON per the schema below.
+      **IMPORTANT**: `line_start` and `line_end` are required — copy them from
+      the block's entry in `analysis_plan.json`.
+   c. **Similar modules**: Apply the shared optimization above.
+3. Write ALL results to `analysis_results.json` with the top-level `"modules"` key.
+   See Step 4 for the exact output format — the same format applies regardless of mode.
+4. Save ONE checkpoint to `analysis_log.json` for all completed modules:
+
+   ```bash
+   python3 -c "
+   import json, os
+   log_path = '<output_dir>/analysis_log.json'
+   log = {}
+   if os.path.exists(log_path):
+       with open(log_path) as f: log = json.load(f)
+   for mn in ['<mod1>', '<mod2>', '<mod3>', ...]:
+       log.setdefault('modules', {})[mn] = {'status': 'done'}
+   with open(log_path, 'w') as f: json.dump(log, f, indent=2, ensure_ascii=False)
+   "
+   ```
+
+5. Report progress as you go: `[N/M] <module_name>: Pass A+B complete`
+6. After ALL modules are done, **skip to Step 5** (annotator). Step 4 assembly is
+   implicit in batch mode since results were written directly to the final format.
+
+**Characteristics:**
+- All analysis in a single conversation turn — fast and cost-efficient.
+- Cross-module context improves consistency of descriptions.
+- **No mid-analysis resume points.** If interrupted, the full analysis re-runs.
+  Small designs typically complete quickly, so this is acceptable.
+- If `analysis_results.json` already exists (from `--resume`), load it first and
+  only process modules with `status: "pending"`.
+
+---
+
+#### Section B: Per-Module Mode (Large Designs, > 10 modules)
 
 **CRITICAL**: Process modules ONE AT A TIME in a loop. Do NOT batch all modules
 into one step. Each module must complete Pass A + Pass B + checkpoint before
@@ -71,8 +141,6 @@ moving to the next. This ensures:
 - Progress is visible to the user
 - Interruption can be resumed with `--resume`
 - Large designs don't lose work on mid-analysis failure
-
-Load `analysis_plan.json`. Read `prompts/overview.md` and `prompts/block.md`.
 
 For each item where `status == "pending"` and `is_skipped == false`:
 
@@ -155,22 +223,25 @@ with open(log_path, 'w') as f: json.dump(log, f, indent=2, ensure_ascii=False)
 
 Report: `[N/M] <module_name>: checkpoint saved ✓`
 
-#### Similar modules (optimization)
+### Design Size Characteristics
 
-If the module has a `similar_to` field (e.g. `SM4_Decrypt` → `SM4_Encrypt`):
+#### Small Designs (≤ 10 modules)
 
-1. Copy the Pass A result from the similar module, update `one_line_func`
-   to reflect the difference (e.g. "解密" vs "加密").
-2. Copy the Pass B results, adapting descriptions as needed for the reversed
-   logic (e.g. "逆序轮密钥").
-3. Still save to checkpoint after processing.
+For small designs, Batch Mode (Section A) is used:
 
-This is the ONLY valid shortcut — all other modules must go through full
-Pass A + Pass B individually.
+- **Single-pass efficiency**: all modules analyzed in one AI turn — faster
+  results with lower API cost.
+- **Cross-module context**: with all source files loaded simultaneously, the AI
+  makes better connections and produces more consistent descriptions.
+- **Similarity optimization**: modules marked with `similar_to` get adapted
+  results from their canonical sibling, further reducing analysis cost.
+- **Trade-off**: no mid-analysis resume points. If interrupted, the full batch
+  re-runs. Small designs typically complete quickly enough that this is acceptable.
 
-### Large Designs (>20 modules)
+#### Large Designs (> 10 modules)
 
-For designs with many modules, the per-module iteration is ESSENTIAL:
+For large designs, Per-Module Mode (Section B) is used. The per-module
+iteration is ESSENTIAL:
 
 - **Never skip checkpoints**: each module saved individually means a crash at
   module 47/60 loses only module 47's work, not modules 1-46.
@@ -184,16 +255,19 @@ For designs with many modules, the per-module iteration is ESSENTIAL:
 
 ### Step 4: Write analysis_results.json
 
-All modules have been saved incrementally during Steps 2-3. Now assemble the
-final `analysis_results.json` from the per-module results. For each module from
-`analysis_plan.json`:
+**Batch Mode (Section A)**: This step is already done — the results were written
+directly to `analysis_results.json` during the analysis pass. Skip to Step 5.
+
+**Per-Module Mode (Section B)**: All modules have been saved incrementally during
+Steps 2-3. Now assemble the final `analysis_results.json` from the per-module
+results. For each module from `analysis_plan.json`:
 
 - `module_name`, `file_path`, `depth`, `level`, `is_skipped`: from the plan
 - `overview`: Pass A result
 - `blocks`: array of Pass B results, **each must include `line_start` and
   `line_end`** from the sliced blocks (match by `block_id`)
 
-**CRITICAL**: The top-level array key **MUST** be `"modules"` (not `"results"`,
+**CRITICAL** (both modes): The top-level array key **MUST** be `"modules"` (not `"results"`,
 `"items"`, or any other name). annotator.py reads `data.get("modules", [])` —
 a wrong key causes silent empty output with no error message.
 

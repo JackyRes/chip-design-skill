@@ -158,9 +158,9 @@ def main():
     # 批量模式判断
     batch_eligible = len(to_analyze) <= 10
     if batch_eligible:
-        print(f"\n[run] ⚡ Batch mode eligible ({len(to_analyze)} modules ≤ 10):")
-        print(f"  AI can analyze all modules in one pass (fast path)")
-        print(f"  Effective AI calls reduced by {len(similar_to)} via similarity reuse")
+        print(f"\n[run] ⚡ Batch mode ({len(to_analyze)} modules ≤ 10):")
+        print(f"  Small design — use SKILL.md Section A (Batch Mode)")
+        print(f"  Similarity optimization: {len(similar_to)} modules reused")
 
     # ═══════════════════════════════════════════════
     # Step 3: 输出分析清单（供 Claude 执行 AI Pass A+B）
@@ -201,7 +201,9 @@ def main():
             "similar_modules": similar_to,
             "batch_eligible": batch_eligible,
             "batch_hint": (
-                "All modules can be analyzed in one batch. "
+                "Small design (≤10 modules) — use SKILL.md Section A (Batch Mode). "
+                "Process all modules in one pass: read all sources, analyze, "
+                "write analysis_results.json, save one checkpoint. "
                 "Modules with 'similar_to' field share structure — "
                 "copy Pass A result and adapt the one-line difference."
             ) if batch_eligible else None,
