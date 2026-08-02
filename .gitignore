@@ -1,0 +1,14 @@
+output/
+*.pyc
+__pycache__/
+AN.DB/
+csrc/
+*.log
+novas.conf
+novas.rc
+verdiLog/
+novasLog/
+vericomLog/
+work.lib++/
+tmp_*/
+.DS_Store

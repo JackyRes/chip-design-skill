@@ -1,0 +1,4 @@
+// skip.flist — example skip list
+// Module files listed here will NOT be analyzed by AI.
+// Use absolute paths.
+/home/ubuntu/jacky/chip-design/rtl/deep_test/l4_leaf.v

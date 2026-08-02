@@ -1,0 +1,4 @@
+// uart.flist — UART test (3 modules: top + tx + rx)
+/home/ubuntu/jacky/chip-design/rtl/uart/uart_top.v
+/home/ubuntu/jacky/chip-design/rtl/uart/uart_tx.v
+/home/ubuntu/jacky/chip-design/rtl/uart/uart_rx.v

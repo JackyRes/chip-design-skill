@@ -1,0 +1,233 @@
+# analyze-module
+
+RTL 代码意图识别 — VCS 预处理 + AI 语义分析 + 注释注入。
+
+## Usage
+
+```
+/analyze-module <top_module> -f <filelist> [--max-depth N] [--skip <skip>] [--level L1|L2|L3] [--verdi] [--prep] [--resume]
+```
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `<top_module>` | — | 顶层模块名 |
+| `-f <filelist>` | — | VCS 格式 filelist 路径 |
+| `--max-depth <N>` | 3 | 递归分析深度 |
+| `--skip <file>` | — | 跳过文件列表（filelist 格式） |
+| `--level <L1\|L2\|L3>` | L2 | 注释深度 |
+| `--verdi` | — | 用 Verdi KDB 提取层次（100% 准确，慢 ~60s，不含行号） |
+| `--prep` | — | 仅预处理 (preprocess+slicer)，不跑 AI 分析 |
+| `--resume` | — | 从中断点恢复，跳过已完成模块 |
+
+## Pipeline Overview
+
+```
+Step 1: run.py        → vlogan + hierarchy + slicing (automatic, ~10s regex / ~60s Verdi)
+Step 2: AI Pass A     → per-module overview analysis (Claude, ~N modules)
+Step 2: AI Pass A     → per-module overview analysis (Claude, ~N modules)
+Step 3: AI Pass B     → per-block deep analysis (Claude, ~M blocks)
+Step 4: annotator.py  → comment injection + flist generation (automatic, ~1s)
+```
+
+## Execution
+
+### Parse arguments
+
+Extract `<top_module>`, `-f <filelist>`, and optional flags from the user's
+command. Resolve all paths to absolute.
+
+### Step 0: Input validation
+
+Check that the filelist exists. If `--skip` is provided, check it exists
+(warn and continue if not). If `--resume`, check for existing
+`analysis_log.json`.
+
+### Step 1: Automated pipeline
+
+Run:
+
+```bash
+cd .claude/skills/analyze-module && python3 run.py <top_module> \
+  -f <abs_filelist> --max-depth <N> \
+  --skip <abs_skip> --level <L> \
+  --output <output_dir> \
+  [--verdi] [--resume]
+```
+
+- If VCS fails: report errors and **STOP**. Do not continue.
+- Parse the `ENV_PASSTHROUGH` JSON block at the end of output to get
+  `output_dir`, `analysis_plan_path`, `sliced_file`, `level`,
+  `pending_count`, `done_count`, `total_blocks`.
+
+If `--prep` was specified, **STOP** here and report: "Ready for AI analysis.
+`pending_count` modules, `total_blocks` blocks. Run again without `--prep`."
+
+### Step 2: AI Pass A — Module Overviews
+
+Load `analysis_plan.json`. Read `prompts/overview.md`.
+
+For each item where `status == "pending"` and `is_skipped == false`:
+
+1. Read the module's source file (from `file_path`).
+2. Extract from the source:
+   - **Port declarations**: all `input/output/inout` lines in the module
+   - **Instance list**: `module_name inst_name (...)` lines
+   - **Block summaries**: from the `blocks` array — for each block, list its
+     `block_id`, `block_type`, and first 60 characters of `raw_code`
+3. Analyze the module holistically. Produce a JSON object with these fields:
+
+```json
+{
+  "module_name": "<name>",
+  "one_line_func": "一句话中文描述这个模块做什么",
+  "protocol": "接口协议: AXI-Stream | AXI-Lite | UART | Custom | N/A",
+  "clock_domains": ["clk_name (频率/用途)"],
+  "architecture_pattern": "FSM | Pipeline | Datapath | Control | Mixed",
+  "submodule_roles": { "inst_name": "2-5字中文角色描述" },
+  "risks": ["CDC: 信号X跨时钟域", "锁存器: 不完整if-else", ...]
+}
+```
+
+Report progress: `[N/M] <module_name>: Pass A ✓`
+
+### Step 3: AI Pass B — Block-by-Block Analysis
+
+Read `prompts/block.md`.
+
+For each non-skipped module, for each block in its `blocks` array:
+
+1. The block's `raw_code` is the complete source of one always/assign/function.
+2. The module context is the Pass A result (one_line_func + protocol + risks).
+3. Analyze the block. Produce a JSON object:
+
+```json
+{
+  "block_id": "B1",
+  "func_type": "状态机 | 数据通路 | 控制逻辑 | 组合逻辑 | 接口适配",
+  "description": "一句话中文描述这段代码的行为",
+  "fsm_states": ["IDLE", "ACTIVE", ...]  or null,
+  "fsm_transitions": "IDLE→ACTIVE on start, ..."  or null,
+  "protocol_hint": "AXI valid/ready handshake"  or null,
+  "risks": []
+}
+```
+
+**Analysis rules:**
+- `func_type`: 状态机 if `case(state)` or `case(next_state)`; 数据通路 if arithmetic/mux/shift/pipe; 控制逻辑 if enable/select generation; 组合逻辑 if pure combinational assign.
+- `description`: focus on **what** it does, not how. Prefer active voice in Chinese.
+- `fsm_states`: extract state names from `localparam` or `case` branches. Null if not FSM.
+- `risks`: flag latch inference, missing reset, combinational loops, CDC.
+
+Report progress after each block: `[N/M] <module_name>: X/Y blocks`
+
+### Save progress per module
+
+After Pass A + Pass B complete for a module, save checkpoint:
+
+```bash
+python3 -c "
+import json, os
+log_path = '<output_dir>/analysis_log.json'
+log = {}
+if os.path.exists(log_path):
+    with open(log_path) as f: log = json.load(f)
+log.setdefault('modules', {})['<module_name>'] = {'status': 'done'}
+with open(log_path, 'w') as f: json.dump(log, f, indent=2, ensure_ascii=False)
+"
+```
+
+If interrupted, re-run with `--resume` — modules already `done` in
+`analysis_log.json` will be skipped.
+
+### Step 4: Assemble analysis_results.json
+
+Build the final JSON. For each module from `analysis_plan.json`:
+
+- `module_name`, `file_path`, `depth`, `level`, `is_skipped`: from the plan
+- `overview`: Pass A result
+- `blocks`: array of Pass B results, **each must include `line_start` and
+  `line_end`** from the sliced blocks (match by `block_id`)
+
+Write to `<output_dir>/analysis_results.json`.
+
+### Step 5: Comment injection
+
+```bash
+cd .claude/skills/analyze-module && python3 annotator.py \
+  <output_dir>/analysis_results.json \
+  --output <output_dir> \
+  --sliced <output_dir>/sliced_modules.json \
+  --tree <output_dir>/module_tree.json \
+  --level <L>
+```
+
+### Step 6: Report
+
+```
+✅ Analysis complete!
+
+Top module: <top_module>
+Modules: N total, N analyzed, N skipped
+Blocks: M total
+
+Output: <output_dir>/
+├── <file1>.v          # Annotated source (module headers + instance comments + block comments)
+├── <file2>.v          # Annotated source
+├── annotated.flist     # VCS-compilable filelist (absolute paths)
+├── module_tree.md     # Module hierarchy with one-line descriptions
+├── analysis_log.json  # Progress journal (resume support)
+└── analysis_plan.json # Analysis plan
+```
+
+## --prep mode (skip AI analysis)
+
+When `--prep` is specified, execute only Step 1 and report:
+
+```
+✅ Preprocessing complete. Ready for AI analysis.
+
+Output: <output_dir>/
+├── module_tree.json     # 8 modules, hierarchy verified
+├── sliced_modules.json  # 92 code blocks
+└── analysis_plan.json   # 8 pending, 0 done
+
+Next: /analyze-module <top> -f <flist> --resume
+```
+
+Use `--prep` when you want to verify VCS compilation and inspect the
+hierarchy before committing to the full AI analysis.
+
+## --resume (continue after interruption)
+
+When `--resume` is specified:
+
+1. `run.py` loads `analysis_log.json` and skips modules marked `done`.
+2. In Step 2, only analyze modules with `status: "pending"`.
+3. Previously generated `ModuleOverview` and `BlockAnalysis` results are
+   preserved in `analysis_log.json` (read them back before re-generating).
+
+## Error Handling
+
+| Scenario | Action |
+|----------|--------|
+| filelist not found | Print `❌ filelist not found: <path>`, exit |
+| vlogan fails | Print vlogan errors, exit |
+| module not found | Print available modules, exit |
+| skip file not found | Warn, continue |
+| interrupted mid-analysis | Re-run with `--resume` |
+| annotator fails | Print traceback, report which file failed |
+
+## Notes
+
+- All paths in `annotated.flist` are absolute — compile from any directory.
+- The `output/` directory should be gitignored.
+- **--verdi**: Use Verdi KDB for 100% accurate hierarchy (supports `generate`,
+  `ifdef`, parameterized modules). Slower (~60s for vericom+verdi) and
+  doesn't provide line numbers. Without `--verdi`, uses fast regex parser
+  (~1s, includes line numbers for instance comments). Default is regex.
+  Recommendation: use regex for most cases, `--verdi` for complex
+  generate-heavy designs or when hierarchy accuracy is critical.
+- For very large blocks (>200 lines), split into sub-blocks to stay within
+  prompt limits.
+- Skip `clk_wiz_0`-style stubs and standard IP in production runs with
+  `--skip`.

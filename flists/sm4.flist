@@ -1,0 +1,14 @@
+// sm4.flist — SM4 加密/解密算法 (完整工程)
+// Top: XC7Z035_TOP
+
+// Stub (替换 FPGA IP)
+/home/ubuntu/jacky/chip-design/rtl/sm4/clk_wiz_0_stub.v
+
+// RTL
+/home/ubuntu/jacky/chip-design/rtl/sm4/Key_Extending.v
+/home/ubuntu/jacky/chip-design/rtl/sm4/S_Box.v
+/home/ubuntu/jacky/chip-design/rtl/sm4/Round_Function.v
+/home/ubuntu/jacky/chip-design/rtl/sm4/SM4_Encrypt.v
+/home/ubuntu/jacky/chip-design/rtl/sm4/SM4_Decrypt.v
+/home/ubuntu/jacky/chip-design/rtl/sm4/rst_gen_module.v
+/home/ubuntu/jacky/chip-design/rtl/sm4/XC7Z035_TOP.v

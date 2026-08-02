@@ -1,0 +1,6 @@
+// deep_test.flist — 5-layer deep hierarchy test
+/home/ubuntu/jacky/chip-design/rtl/deep_test/l0_top.v
+/home/ubuntu/jacky/chip-design/rtl/deep_test/l1_a.v
+/home/ubuntu/jacky/chip-design/rtl/deep_test/l2_c.v
+/home/ubuntu/jacky/chip-design/rtl/deep_test/l3_d.v
+/home/ubuntu/jacky/chip-design/rtl/deep_test/l4_leaf.v
