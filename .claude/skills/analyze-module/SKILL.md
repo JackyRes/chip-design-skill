@@ -49,9 +49,10 @@ Run:
 cd .claude/skills/analyze-module && python3 run.py <top_module> \
   -f <abs_filelist> --max-depth <N> \
   --skip <abs_skip> --level <L> \
-  --output <output_dir> \
   [--verdi] [--resume]
 ```
+
+默认输出到 `<repo_root>/output/<top_module>/`。可用 `--output <dir>` 覆盖。
 
 - If VCS fails: report errors and **STOP**. Do not continue.
 - Parse the `ENV_PASSTHROUGH` JSON block at the end of output to get
@@ -219,7 +220,7 @@ When `--resume` is specified:
 ## Notes
 
 - All paths in `annotated.flist` are absolute — compile from any directory.
-- The `output/` directory should be gitignored.
+- 默认输出到 `<repo_root>/output/<top_module>/`，该目录已在 `.gitignore` 中。
 - **--verdi**: Use Verdi KDB for 100% accurate hierarchy (supports `generate`,
   `ifdef`, parameterized modules). Slower (~60s for vericom+verdi) and
   doesn't provide line numbers. Without `--verdi`, uses fast regex parser
