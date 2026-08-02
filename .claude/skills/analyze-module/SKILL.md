@@ -24,7 +24,6 @@ RTL 代码意图识别 — VCS 预处理 + AI 语义分析 + 注释注入。
 ```
 Step 1: run.py        → vlogan + hierarchy + slicing (automatic, ~10s regex / ~60s Verdi)
 Step 2: AI Pass A     → per-module overview analysis (Claude, ~N modules)
-Step 2: AI Pass A     → per-module overview analysis (Claude, ~N modules)
 Step 3: AI Pass B     → per-block deep analysis (Claude, ~M blocks)
 Step 4: annotator.py  → comment injection + flist generation (automatic, ~1s)
 ```
