@@ -2,6 +2,11 @@
 
 本文件记录 analyze-module 技能的使用经验和踩坑教训，供 Claude 会话参考。
 
+## 工作流规则
+
+- **禁止自动推送**: 没有用户明确要求，不要执行 `git push`。commit 留在本地即可。
+  Cherry-pick、merge、分支操作都在本地完成。
+
 ## /analyze-module 关键注意事项
 
 ### 1. analysis_results.json 的顶层键名必须是 `"modules"`
