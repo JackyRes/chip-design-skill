@@ -13,7 +13,7 @@ import os
 import sys
 import shutil
 from pathlib import Path
-from typing import List
+from typing import List, Dict, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from schemas import ModuleOverview, BlockAnalysis, ModuleAnalysis
@@ -23,27 +23,144 @@ from schemas import ModuleOverview, BlockAnalysis, ModuleAnalysis
 # 模块树 Markdown 生成
 # ──────────────────────────────────────────────
 
-def generate_module_tree_md(analyses: List[ModuleAnalysis], output_dir: str):
-    """生成 module_tree.md"""
+def _build_tree_structure(analyses: List[ModuleAnalysis],
+                          tree_data: Optional[dict] = None) -> dict:
+    """
+    从 flat module list + tree_data 重建层级树结构。
+    返回: {module_name: {"analysis": ModuleAnalysis, "children": [child_names], "depth": int}}
+    """
+    nodes: Dict[str, dict] = {}
+    name_to_analysis = {a.module_name: a for a in analyses}
+
+    # 初始化节点
+    for a in analyses:
+        nodes[a.module_name] = {
+            "analysis": a,
+            "children": [],
+            "depth": a.depth,
+            "parent": None,
+        }
+
+    # 如果有 module_tree.json，用它建立父子关系
+    if tree_data:
+        modules = tree_data.get("modules", {})
+        for mod_name, mod_node in modules.items():
+            if mod_name not in nodes:
+                continue
+            for inst in mod_node.get("instances", []):
+                child_name = inst.get("module_name", "")
+                if child_name in nodes and child_name != mod_name:
+                    # 避免重复添加（generate 循环会产生多个同名 instance）
+                    if child_name not in nodes[mod_name]["children"]:
+                        nodes[mod_name]["children"].append(child_name)
+                        nodes[child_name]["parent"] = mod_name
+                        # depth from BFS if not already set correctly
+                        if nodes[child_name]["depth"] < 0:
+                            nodes[child_name]["depth"] = nodes[mod_name]["depth"] + 1
+
+    # 按模块名排序 children
+    for mod_name in nodes:
+        nodes[mod_name]["children"].sort(
+            key=lambda c: nodes[c]["analysis"].module_name
+        )
+
+    return nodes
+
+
+def _render_tree_lines(nodes: dict, root_names: List[str],
+                       prefix: str = "", is_last: bool = True) -> List[str]:
+    """递归渲染层级树"""
+    lines = []
+    for i, name in enumerate(root_names):
+        is_last_child = (i == len(root_names) - 1)
+        connector = "└── " if is_last_child else "├── "
+        node = nodes[name]
+        a = node["analysis"]
+
+        status = ""
+        if a.is_skipped:
+            status = " [SKIPPED]"
+
+        lines.append(f"{prefix}{connector}{name}{status}")
+        if not a.is_skipped and a.overview:
+            child_prefix = prefix + ("    " if is_last_child else "│   ")
+            lines.append(f"{child_prefix}{a.overview.one_line_func}")
+
+        if node["children"]:
+            child_prefix = prefix + ("    " if is_last_child else "│   ")
+            child_lines = _render_tree_lines(
+                nodes, node["children"], child_prefix, False
+            )
+            lines.extend(child_lines)
+
+    return lines
+
+
+def generate_module_tree_md(analyses: List[ModuleAnalysis], output_dir: str,
+                            top_module: str = "",
+                            tree_data: Optional[dict] = None):
+    """生成 module_tree.md，含真实层级树"""
+    total = len(analyses)
+    analyzed = sum(1 for a in analyses if not a.is_skipped)
+    skipped = sum(1 for a in analyses if a.is_skipped)
+
+    # 确定顶层模块
+    if not top_module:
+        # 回退: 找 depth==0 且未跳过的模块
+        roots = [a for a in analyses if a.depth == 0 and not a.is_skipped]
+        if roots:
+            top_module = roots[0].module_name
+        elif analyses:
+            top_module = analyses[0].module_name
+
     lines = [
         f"# Module Tree",
         "",
-        f"**Top Module:** `{analyses[0].module_name}`" if analyses else "",
-        f"**Total Modules:** {len(analyses)}",
-        f"**Analyzed:** {sum(1 for a in analyses if not a.is_skipped)}",
-        f"**Skipped:** {sum(1 for a in analyses if a.is_skipped)}",
+        f"**Top Module:** `{top_module}`",
+        f"**Total Modules:** {total}",
+        f"**Analyzed:** {analyzed}",
+        f"**Skipped:** {skipped}",
         "",
         "```",
     ]
 
-    for a in analyses:
-        indent = "  " * a.depth
-        status = ""
-        if a.is_skipped:
-            status = " [SKIPPED]"
-        lines.append(f"{indent}├── {a.module_name}{status}")
-        if not a.is_skipped and a.overview:
-            lines.append(f"{indent}│   {a.overview.one_line_func}")
+    nodes = _build_tree_structure(analyses, tree_data)
+
+    # 找根节点: depth==0 且未跳过的设为根
+    root_candidates = [
+        name for name, nd in nodes.items()
+        if nd["depth"] == 0 and not nd["analysis"].is_skipped
+    ]
+    if not root_candidates:
+        # 回退: 找最小 depth 的未跳过模块
+        min_depth = min(
+            (nd["depth"] for nd in nodes.values()
+             if not nd["analysis"].is_skipped),
+            default=0
+        )
+        root_candidates = [
+            name for name, nd in nodes.items()
+            if nd["depth"] == min_depth and not nd["analysis"].is_skipped
+        ]
+
+    # Also include skipped root-level modules
+    skipped_roots = [
+        name for name, nd in nodes.items()
+        if nd["depth"] == 0 and nd["analysis"].is_skipped
+    ]
+
+    all_roots = root_candidates + skipped_roots
+
+    if all_roots:
+        tree_lines = _render_tree_lines(nodes, all_roots)
+        lines.extend(tree_lines)
+    else:
+        # 回退到平铺列表
+        for a in analyses:
+            status = " [SKIPPED]" if a.is_skipped else ""
+            lines.append(f"├── {a.module_name}{status}")
+            if not a.is_skipped and a.overview:
+                lines.append(f"│   {a.overview.one_line_func}")
 
     lines.append("```")
 
@@ -218,22 +335,37 @@ def annotate_file(analysis: ModuleAnalysis, output_dir: str,
 # annotated.flist 生成（绝对路径）
 # ──────────────────────────────────────────────
 
-def generate_flist(analyses: List[ModuleAnalysis], output_dir: str):
-    """生成 annotated.flist，所有文件路径为绝对路径"""
+def generate_flist(analyses: List[ModuleAnalysis], output_dir: str,
+                    top_module: str = "",
+                    keep_skipped: bool = True):
+    """生成 annotated.flist，所有文件路径为绝对路径。
+
+    keep_skipped=True: 跳过的文件(stub/IP)也作为活跃条目保留，确保编译通过。
+    """
     analyzed_files = []
     skipped_files = []
+    skipped_src_paths = []  # 原始路径（用于回退）
 
     for a in analyses:
         dest_name = Path(a.file_path).name
         abs_path = os.path.abspath(os.path.join(output_dir, dest_name))
         if a.is_skipped:
             skipped_files.append(abs_path)
+            skipped_src_paths.append(a.file_path)
         else:
             analyzed_files.append(abs_path)
 
+    # 确定顶层模块
+    if not top_module:
+        roots = [a for a in analyses if a.depth == 0 and not a.is_skipped]
+        if roots:
+            top_module = roots[0].module_name
+        elif analyses:
+            top_module = analyses[0].module_name
+
     lines = [
         "// annotated.flist — generated by analyze-module",
-        f"// Top module: {analyses[0].module_name}" if analyses else "",
+        f"// Top module: {top_module}" if top_module else "// Top module: (unknown)",
         f"// Total modules: {len(analyses)} "
         f"({len(analyzed_files)} analyzed, {len(skipped_files)} skipped)",
         "//",
@@ -245,16 +377,24 @@ def generate_flist(analyses: List[ModuleAnalysis], output_dir: str):
     ]
     for f in analyzed_files:
         lines.append(f)
+
     if skipped_files:
         lines.append("")
-        lines.append("// === Skipped modules ===")
-        for f in skipped_files:
-            lines.append(f"// {f}  [SKIPPED: in skip list]")
+        if keep_skipped:
+            # P2 fix: 跳过的 stub/IP 文件作为活跃条目（编译需要）
+            lines.append("// === Stub / Skipped modules (required for compilation) ===")
+            for f in skipped_files:
+                lines.append(f)
+        else:
+            lines.append("// === Skipped modules ===")
+            for f in skipped_files:
+                lines.append(f"// {f}  [SKIPPED: in skip list]")
 
     flist_path = os.path.join(output_dir, "annotated.flist")
     with open(flist_path, "w") as f:
         f.write("\n".join(lines))
-    print(f"[annotator] annotated.flist written ({len(analyzed_files)} + {len(skipped_files)} files)")
+    print(f"[annotator] annotated.flist written "
+          f"({len(analyzed_files)} analyzed + {len(skipped_files)} skipped)")
 
 
 # ──────────────────────────────────────────────
@@ -269,6 +409,11 @@ def main():
     parser.add_argument("--sliced", default=None, help="sliced_modules.json (获取行号)")
     parser.add_argument("--tree", default=None, help="module_tree.json (获取例化行号)")
     parser.add_argument("--level", default="L2", choices=["L1", "L2", "L3"])
+    parser.add_argument("--keep-skipped-in-flist", action="store_true", default=True,
+                        help="Keep skipped stub/IP files as active entries in flist")
+    parser.add_argument("--no-keep-skipped", action="store_false",
+                        dest="keep_skipped_in_flist",
+                        help="Comment out skipped files in flist")
 
     args = parser.parse_args()
 
@@ -344,13 +489,14 @@ def main():
         for sm in sliced_data.get("modules", []):
             sliced_map[sm["module_name"]] = sm
 
-    # 读 module_tree.json 获取例化行号
+    # 读 module_tree.json 获取例化行号和层级关系
+    tree_data = None
     instance_index = {}  # {module_name: {line_no: (inst_name, sub_module_name)}}
     overview_map = {}    # {module_name: one_line_func}
     if args.tree and os.path.exists(args.tree):
         with open(args.tree) as f:
             tree_data = json.load(f)
-        for mod_name, node in tree_data.get("modules", {}).items():
+        for mod_name, node in (tree_data or {}).get("modules", {}).items():
             for inst in node.get("instances", []):
                 line = inst.get("line", 0)
                 if line > 0:
@@ -371,11 +517,27 @@ def main():
         inst_idx = instance_index.get(a.module_name, {})
         annotate_file(a, args.output, sm, inst_idx, overview_map)
 
+    # ── 读取 top_module ──
+    top_module = data.get("top_module", "")
+    if not top_module and tree_data:
+        top_module = tree_data.get("top_module", "")
+    if not top_module:
+        # 回退: 找 depth==0 的未跳过模块
+        roots = [a for a in analyses if a.depth == 0 and not a.is_skipped]
+        if roots:
+            top_module = roots[0].module_name
+
+    keep_skipped = getattr(args, 'keep_skipped_in_flist', True)
+
     # 生成模块树
-    generate_module_tree_md(analyses, args.output)
+    generate_module_tree_md(analyses, args.output,
+                            top_module=top_module,
+                            tree_data=tree_data)
 
     # 生成 annotated.flist
-    generate_flist(analyses, args.output)
+    generate_flist(analyses, args.output,
+                   top_module=top_module,
+                   keep_skipped=keep_skipped)
 
     print(f"[annotator] Done. Output: {args.output}")
 
