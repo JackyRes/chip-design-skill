@@ -426,6 +426,9 @@ def main():
         # 尝试从不同格式重建
         if "overview" in item:
             ov_data = item["overview"]
+            if ov_data is None:
+                # 已跳过的模块 (如 IP stub)，不产生注释输出
+                continue
             ov = ModuleOverview(
                 module_name=ov_data.get("module_name", item.get("module_name", "")),
                 one_line_func=ov_data.get("one_line_func", ""),
