@@ -1,0 +1,10 @@
+// sm4/algo.flist — SM4 算法核心模块
+// 第2层: 依赖 common.flist (S_Box)
+// -f 路径相对于 flists/sm4/ 目录
+-f common.flist
+
+// SM4 密钥扩展（含 4×S_Box 例化）
+/home/ubuntu/jacky/chip-design/rtl/sm4/Key_Extending.v
+
+// SM4 轮函数 F（含 T 变换: tau∘L）
+/home/ubuntu/jacky/chip-design/rtl/sm4/Round_Function.v

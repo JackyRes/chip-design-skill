@@ -1,0 +1,9 @@
+// sm4/common.flist — 基础库模块
+// 第3层，不依赖其他子 filelist
+// 被 algo.flist 和 crypto.flist 共同引用
+
+// 可配置复位生成器
+/home/ubuntu/jacky/chip-design/rtl/sm4/rst_gen_module.v
+
+// SM4 S-Box 查找表（16×16 ROM）
+/home/ubuntu/jacky/chip-design/rtl/sm4/S_Box.v

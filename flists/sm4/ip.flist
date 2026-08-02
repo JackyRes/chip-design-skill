@@ -1,0 +1,5 @@
+// sm4/ip.flist — FPGA IP / Stub 模块
+// 第3层（最底层，不再引用其他 filelist）
+
+// 时钟管理 stub（综合时替换为 Xilinx Clocking Wizard IP）
+/home/ubuntu/jacky/chip-design/rtl/sm4/clk_wiz_0_stub.v

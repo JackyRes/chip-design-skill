@@ -1,0 +1,10 @@
+// sm4/crypto.flist — SM4 加密/解密子系统
+// 第2层: 依赖 algo.flist (Key_Extending + Round_Function + S_Box)
+// -f 路径相对于 flists/sm4/ 目录
+-f algo.flist
+
+// SM4 加密顶层（32轮全流水，AXI-Stream 接口，潜伏期 193 cycle）
+/home/ubuntu/jacky/chip-design/rtl/sm4/SM4_Encrypt.v
+
+// SM4 解密顶层（结构同加密，轮密钥逆序 r_rK[31-j]）
+/home/ubuntu/jacky/chip-design/rtl/sm4/SM4_Decrypt.v

@@ -1,14 +1,19 @@
-// sm4.flist — SM4 加密/解密算法 (完整工程)
+// sm4.flist — SM4 加密/解密算法 (多层次嵌套结构)
 // Top: XC7Z035_TOP
+//
+// 层级:
+//   sm4.flist                    ← 第1层 主入口
+//   ├── sm4/ip.flist             ← 第3层 FPGA IP
+//   ├── sm4/crypto.flist         ← 第2层 加密解密
+//   │   └── sm4/algo.flist       ← 第2层 算法核心
+//   │       └── sm4/common.flist ← 第3层 基础库
+//   └── (顶层模块)
 
-// Stub (替换 FPGA IP)
-/home/ubuntu/jacky/chip-design/rtl/sm4/clk_wiz_0_stub.v
+// FPGA IP / Stub
+-f sm4/ip.flist
 
-// RTL
-/home/ubuntu/jacky/chip-design/rtl/sm4/Key_Extending.v
-/home/ubuntu/jacky/chip-design/rtl/sm4/S_Box.v
-/home/ubuntu/jacky/chip-design/rtl/sm4/Round_Function.v
-/home/ubuntu/jacky/chip-design/rtl/sm4/SM4_Encrypt.v
-/home/ubuntu/jacky/chip-design/rtl/sm4/SM4_Decrypt.v
-/home/ubuntu/jacky/chip-design/rtl/sm4/rst_gen_module.v
+// SM4 加密/解密子系统（内含 algo → common 依赖链）
+-f sm4/crypto.flist
+
+// FPGA 顶层测试平台（差分时钟 → MMCM → 250MHz，加密→解密环回）
 /home/ubuntu/jacky/chip-design/rtl/sm4/XC7Z035_TOP.v
