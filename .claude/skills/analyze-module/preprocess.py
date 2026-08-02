@@ -105,16 +105,20 @@ def flatten_filelist(filelist_path: str) -> str:
 # 编译校验
 # ──────────────────────────────────────────────
 
-def run_vlogan(filelist: str) -> bool:
+def run_vlogan(filelist: str, work_dir: str = None) -> bool:
     """
     运行 vlogan 校验 RTL 能否编译。
     成功返回 True，失败输出错误信息并返回 False。
     """
+    if work_dir is None:
+        work_dir = tempfile.mkdtemp(prefix="vlogan_")
+    os.makedirs(work_dir, exist_ok=True)
     print(f"[preprocess] Running vlogan -f {filelist} ...")
     result = subprocess.run(
         ["vlogan", "-full64", "-f", filelist, "-q"],
         env=_vcs_env(),
         capture_output=True, text=True,
+        cwd=work_dir,
     )
     if result.returncode != 0:
         print(f"[preprocess] ❌ vlogan 编译失败:")
@@ -865,6 +869,7 @@ exit
 
     # Clean up temp files
     import shutil
+import tempfile
     shutil.rmtree(tmpdir, ignore_errors=True)
 
     return ModuleTree(
@@ -974,7 +979,7 @@ def main():
     # ── 展平嵌套 filelist（供 VCS 工具使用） ──
     flat_filelist = flatten_filelist(args.filelist)
 
-    if not run_vlogan(flat_filelist):
+    if not run_vlogan(flat_filelist, output_dir):
         print("\n❌ 编译校验失败，请先修复 RTL 错误。")
         os.unlink(flat_filelist)
         sys.exit(1)
