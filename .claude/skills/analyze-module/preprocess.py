@@ -14,6 +14,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
@@ -869,7 +870,6 @@ exit
 
     # Clean up temp files
     import shutil
-import tempfile
     shutil.rmtree(tmpdir, ignore_errors=True)
 
     return ModuleTree(
