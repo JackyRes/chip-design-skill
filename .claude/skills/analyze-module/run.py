@@ -114,9 +114,53 @@ def main():
     print(f"[run] 📊 Analysis plan:")
     print(f"  Modules: {len(modules)} total, {len(to_analyze)} to analyze")
     print(f"  Code blocks: {total_blocks}")
+    effective_calls = len(to_analyze) + total_blocks
     print(f"  Estimated AI calls: {len(to_analyze)} (Pass A) + {total_blocks} (Pass B) = "
-          f"{len(to_analyze) + total_blocks}")
-    print(f"  Estimated time: ~{len(to_analyze) + total_blocks * 2}s")
+          f"{effective_calls}")
+    print(f"  Estimated time: ~{effective_calls * 2}s")
+
+    # ── 相似度检测: 标记结构相同的模块，减少重复分析 ──
+    # 使用 module_tree.json 中的端口和例化信息做比较
+    with open(tree_file) as f:
+        tree_data = json.load(f)
+    tree_modules = tree_data.get("modules", {})
+
+    def _module_signature(mod_name: str) -> tuple:
+        """生成模块结构签名: (端口签名, 例化模块集合)"""
+        node = tree_modules.get(mod_name, {})
+        ports = tuple(
+            (p.get("name", ""), p.get("direction", ""), p.get("width", ""))
+            for p in sorted(node.get("ports", []), key=lambda x: x.get("name", ""))
+        )
+        insts = tuple(sorted(
+            inst.get("module_name", "") for inst in node.get("instances", [])
+        ))
+        return (ports, insts)
+
+    # 计算每个模块的签名，标记相似模块
+    signatures: dict = {}
+    similar_to: dict = {}  # module_name → canonical module_name
+
+    for m in to_analyze:
+        mod_name = m["module_name"]
+        sig = _module_signature(mod_name)
+        if sig in signatures:
+            # 找到结构相同的"规范"模块
+            similar_to[mod_name] = signatures[sig]
+        else:
+            signatures[sig] = mod_name
+
+    if similar_to:
+        print(f"\n[run] 🔗 Similarity detected ({len(similar_to)} modules share structure):")
+        for dup, canon in similar_to.items():
+            print(f"  {dup} ≈ {canon} (same ports + submodules)")
+
+    # 批量模式判断
+    batch_eligible = len(to_analyze) <= 10
+    if batch_eligible:
+        print(f"\n[run] ⚡ Batch mode eligible ({len(to_analyze)} modules ≤ 10):")
+        print(f"  AI can analyze all modules in one pass (fast path)")
+        print(f"  Effective AI calls reduced by {len(similar_to)} via similarity reuse")
 
     # ═══════════════════════════════════════════════
     # Step 3: 输出分析清单（供 Claude 执行 AI Pass A+B）
@@ -129,7 +173,7 @@ def main():
         if args.resume and mod_name in completed_modules:
             status = "done"
 
-        analysis_items.append({
+        item = {
             "module_name": mod_name,
             "file_path": m.get("file_path", ""),
             "depth": m.get("depth", 0),
@@ -137,7 +181,11 @@ def main():
             "block_count": len(m.get("blocks", [])),
             "blocks": m.get("blocks", []),
             "status": status,
-        })
+        }
+        # 添加相似度标记
+        if mod_name in similar_to:
+            item["similar_to"] = similar_to[mod_name]
+        analysis_items.append(item)
 
     analysis_plan_path = os.path.join(output_dir, "analysis_plan.json")
     with open(analysis_plan_path, "w") as f:
@@ -150,6 +198,13 @@ def main():
             "total_blocks": total_blocks,
             "pending": sum(1 for a in analysis_items if a["status"] == "pending"),
             "done": sum(1 for a in analysis_items if a["status"] == "done"),
+            "similar_modules": similar_to,
+            "batch_eligible": batch_eligible,
+            "batch_hint": (
+                "All modules can be analyzed in one batch. "
+                "Modules with 'similar_to' field share structure — "
+                "copy Pass A result and adapt the one-line difference."
+            ) if batch_eligible else None,
         }, f, indent=2, ensure_ascii=False)
 
     print(f"\n[run] ✅ Steps 1-2 complete. Analysis plan written to:")

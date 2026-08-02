@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Set, Tuple
 
 # 从 skill 目录的相对路径导入 schemas
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -41,6 +41,64 @@ def _vcs_env() -> dict:
     env["SNPSLMD_LICENSE_FILE"] = LM_LICENSE_FILE
     env["VCS_HOME"] = VCS_HOME
     return env
+
+
+def flatten_filelist(filelist_path: str) -> str:
+    """
+    将嵌套 filelist 展平为单层临时文件（所有 -f 引用替换为绝对路径）。
+
+    返回临时 filelist 的路径（调用方负责在使用后删除）。
+
+    VCS 的 -f 相对路径解析始终相对于 CWD，而非当前 filelist 目录。
+    因此需要先递归展开所有嵌套 -f，使每个 -f 都指向绝对路径。
+    """
+    import tempfile
+
+    abs_path = os.path.abspath(filelist_path)
+    base_dir = os.path.dirname(abs_path)
+    visited = set()
+    flattened_lines = []
+
+    def _flatten(flist: str, depth: int = 0):
+        abs_f = os.path.abspath(flist)
+        if abs_f in visited:
+            print(f"[preprocess] ⚠️ 循环引用跳过: {flist}")
+            return
+        visited.add(abs_f)
+
+        if not os.path.exists(abs_f):
+            print(f"[preprocess] ⚠️ filelist not found: {abs_f}")
+            return
+
+        f_base = os.path.dirname(abs_f)
+
+        with open(abs_f) as f:
+            for line in f:
+                stripped = line.strip()
+                if not stripped or stripped.startswith('//') or stripped.startswith('#'):
+                    flattened_lines.append(line.rstrip('\n'))
+                    continue
+
+                if stripped.startswith('-f ') or stripped.startswith('-F '):
+                    # 递归展开嵌套 filelist，将相对路径转为绝对路径
+                    sub_path = stripped.split(' ', 1)[1].strip()
+                    if not os.path.isabs(sub_path):
+                        sub_path = os.path.join(f_base, sub_path)
+                    _flatten(sub_path, depth + 1)
+                    continue
+
+                # 保留原始行（包括 +incdir+, -v, -y 等选项和源文件路径）
+                flattened_lines.append(line.rstrip('\n'))
+
+    _flatten(abs_path)
+
+    # 写入临时文件
+    fd, tmp_path = tempfile.mkstemp(suffix='.flist', prefix='analyze_flat_')
+    with os.fdopen(fd, 'w') as f:
+        f.write('\n'.join(flattened_lines))
+
+    print(f"[preprocess] 展平 filelist: {len(visited)} 个子 filelist → {tmp_path}")
+    return tmp_path
 
 
 # ──────────────────────────────────────────────
@@ -348,26 +406,158 @@ def extract_hierarchy(filelist_path: str, top_module: str,
                                      max_depth, skip_paths, work_dir)
 
 
+# ──────────────────────────────────────────────
+# 递归 filelist 解析
+# ──────────────────────────────────────────────
+
+def resolve_filelist(filelist_path: str,
+                     visited: Optional[Set[str]] = None,
+                     incdirs: Optional[List[str]] = None,
+                     defines: Optional[List[str]] = None,
+                     lib_files: Optional[List[str]] = None) -> Tuple[List[str], List[str], List[str], List[str]]:
+    """
+    递归展开 filelist，处理嵌套 -f / -F 引用。
+
+    返回: (src_files, incdirs, defines, lib_files)
+      - src_files: 展开后的绝对路径源文件列表 (.v/.sv/.vh/.svh)
+      - incdirs:   累积的 +incdir+ 路径
+      - defines:   累积的 +define+ 宏
+      - lib_files: 累积的 -v 库文件
+
+    支持的 VCS 指令:
+      -f <path>      递归包含子 filelist（路径相对于当前 filelist 所在目录）
+      -F <path>      同 -f（路径相对于当前工作目录）
+      +incdir+<path> Include 目录搜索路径
+      -v <path>      库文件
+      -y <path>      库目录
+      +define+<macro>[=<value>]  宏定义
+
+    循环引用检测: visited 集合防止无限递归。
+    """
+    if visited is None:
+        visited = set()
+    if incdirs is None:
+        incdirs = []
+    if defines is None:
+        defines = []
+    if lib_files is None:
+        lib_files = []
+
+    abs_path = os.path.abspath(filelist_path)
+    if abs_path in visited:
+        print(f"[preprocess] ⚠️ 循环引用检测: {filelist_path}, 跳过")
+        return [], incdirs, defines, lib_files
+    visited.add(abs_path)
+
+    if not os.path.exists(abs_path):
+        print(f"[preprocess] ⚠️ filelist not found: {abs_path}")
+        return [], incdirs, defines, lib_files
+
+    base_dir = os.path.dirname(abs_path)
+    src_files = []
+
+    with open(abs_path) as f:
+        raw_lines = f.readlines()
+
+    for lineno, line in enumerate(raw_lines, 1):
+        stripped = line.strip()
+
+        # 跳过空行和注释
+        if not stripped:
+            continue
+        if stripped.startswith('//') or stripped.startswith('#'):
+            continue
+
+        # ── -f <path> : 递归包含子 filelist（相对路径基于当前 filelist 目录） ──
+        if stripped.startswith('-f '):
+            sub_path = stripped[3:].strip()
+            if not os.path.isabs(sub_path):
+                sub_path = os.path.join(base_dir, sub_path)
+            sub_src, _, _, _ = resolve_filelist(
+                sub_path, visited, incdirs, defines, lib_files
+            )
+            src_files.extend(sub_src)
+            continue
+
+        # ── -F <path> : 递归包含子 filelist（相对路径基于 CWD） ──
+        if stripped.startswith('-F '):
+            sub_path = stripped[3:].strip()
+            sub_src, _, _, _ = resolve_filelist(
+                sub_path, visited, incdirs, defines, lib_files
+            )
+            src_files.extend(sub_src)
+            continue
+
+        # ── +incdir+<path> : include 目录 ──
+        if stripped.startswith('+incdir+'):
+            inc_path = stripped[len('+incdir+'):].strip()
+            if not os.path.isabs(inc_path):
+                inc_path = os.path.join(base_dir, inc_path)
+            incdirs.append(os.path.abspath(inc_path))
+            continue
+
+        # ── +define+<macro>[=<value>] : 宏定义 ──
+        if stripped.startswith('+define+'):
+            defines.append(stripped[len('+define+'):].strip())
+            continue
+
+        # ── -v <path> : 库文件 ──
+        if stripped.startswith('-v '):
+            lib_path = stripped[3:].strip()
+            if not os.path.isabs(lib_path):
+                lib_path = os.path.join(base_dir, lib_path)
+            lib_files.append(os.path.abspath(lib_path))
+            continue
+
+        # ── -y <path> : 库目录 ──
+        if stripped.startswith('-y '):
+            lib_dir = stripped[3:].strip()
+            if not os.path.isabs(lib_dir):
+                lib_dir = os.path.join(base_dir, lib_dir)
+            # -y 指定的目录中包含 .v 文件，但这里不自动展开（交给 VCS 处理）
+            # 只记录目录路径
+            incdirs.append(os.path.abspath(lib_dir))
+            continue
+
+        # ── 跳过其他 - 或 + 开头的选项 ──
+        if stripped.startswith('+') or stripped.startswith('-'):
+            continue
+
+        # ── 否则当作源文件路径 ──
+        path = Path(stripped)
+        if not path.is_absolute():
+            path = Path(base_dir) / path
+        path = path.resolve()
+        if path.suffix in ('.v', '.sv', '.vh', '.svh'):
+            src_files.append(str(path))
+        else:
+            # 非 Verilog 文件（如 .dat, .txt 等），跳过
+            pass
+
+    return src_files, incdirs, defines, lib_files
+
+
 def _extract_hierarchy_regex(filelist_path: str, top_module: str,
                               max_depth: int, skip_paths: List[str],
                               work_dir: str) -> ModuleTree:
     """正则解析 (Phase 1)"""
-    # 读 filelist
-    with open(filelist_path) as f:
-        lines = [l.strip() for l in f if l.strip() and not l.strip().startswith('//')]
+    # 使用递归 filelist 解析器展开所有源文件
+    src_files, incdirs, defines, lib_files = resolve_filelist(filelist_path)
 
-    # 收集源文件
-    src_files = []
-    for line in lines:
-        # 展开 +incdir+, -v, -y 等基本选项
-        if line.startswith('+') or line.startswith('-'):
-            continue
-        path = Path(line)
-        if not path.is_absolute():
-            path = Path(filelist_path).parent / path
-        path = path.resolve()
-        if path.suffix in ('.v', '.sv', '.vh', '.svh'):
-            src_files.append(str(path))
+    if not src_files:
+        print(f"[preprocess] ⚠️ 未找到源文件，请检查 filelist: {filelist_path}")
+        # 回退 — 空树
+        return ModuleTree(
+            top_module=top_module,
+            modules={},
+            file_paths={},
+            filelist_path=os.path.abspath(filelist_path),
+            skip_paths=skip_paths,
+        )
+
+    print(f"[preprocess] 展开 filelist: {len(src_files)} 个源文件"
+          f"{f' (含 {len(incdirs)} 个 incdir)' if incdirs else ''}"
+          f"{' (嵌套展开)' if len(visited_set:=set()) > 1 else ''}")
 
     # 解析每个文件中的 module
     all_modules: dict[str, ModuleNode] = {}
@@ -749,14 +939,13 @@ def main():
         print(f"❌ filelist not found: {args.filelist}")
         sys.exit(1)
 
-    # 解析 skip_list
+    # 解析 skip_list（也支持嵌套 -f）
     skip_paths: List[str] = []
     if args.skip:
         if not os.path.exists(args.skip):
             print(f"⚠️ skip list not found: {args.skip}, ignored")
         else:
-            with open(args.skip) as f:
-                skip_paths = [l.strip() for l in f if l.strip() and not l.strip().startswith('//')]
+            skip_paths, _, _, _ = resolve_filelist(args.skip)
 
     # 设置输出目录
     if args.output:
@@ -782,15 +971,19 @@ def main():
     work_dir = output_dir
     os.makedirs(work_dir, exist_ok=True)
 
-    if not run_vlogan(args.filelist):
+    # ── 展平嵌套 filelist（供 VCS 工具使用） ──
+    flat_filelist = flatten_filelist(args.filelist)
+
+    if not run_vlogan(flat_filelist):
         print("\n❌ 编译校验失败，请先修复 RTL 错误。")
+        os.unlink(flat_filelist)
         sys.exit(1)
 
     # ── 层次提取 ──
     print(f"\n[preprocess] Extracting hierarchy (mode: {'Verdi' if args.verdi else 'regex'}) ...")
     try:
         tree = extract_hierarchy(
-            args.filelist, args.top_module,
+            flat_filelist, args.top_module,
             args.max_depth, skip_paths, work_dir,
             use_verdi=args.verdi,
         )
@@ -810,6 +1003,12 @@ def main():
     print(f"\n[preprocess] Module tree: {total} modules "
           f"({analyzed} to analyze, {skipped} skipped)")
     print(f"[preprocess] Output: {tree_file}")
+
+    # 清理临时展平 filelist
+    try:
+        os.unlink(flat_filelist)
+    except OSError:
+        pass
 
     # 同时打印命令行参数摘要供 SKILL.md 使用
     print("\n--- ENV_PASSTHROUGH ---")
