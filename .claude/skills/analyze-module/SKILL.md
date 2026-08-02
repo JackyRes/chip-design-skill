@@ -105,12 +105,18 @@ For each non-skipped module, for each block in its `blocks` array:
   "block_id": "B1",
   "func_type": "状态机 | 数据通路 | 控制逻辑 | 组合逻辑 | 接口适配",
   "description": "一句话中文描述这段代码的行为",
+  "line_start": 41,
+  "line_end": 44,
   "fsm_states": ["IDLE", "ACTIVE", ...]  or null,
   "fsm_transitions": "IDLE→ACTIVE on start, ..."  or null,
   "protocol_hint": "AXI valid/ready handshake"  or null,
   "risks": []
 }
 ```
+
+**IMPORTANT**: `line_start` and `line_end` are required fields. Copy them from the
+block's entry in `analysis_plan.json` (the `blocks` array in each module item).
+They are needed by annotator.py to inject comments at the correct line positions.
 
 **Analysis rules:**
 - `func_type`: 状态机 if `case(state)` or `case(next_state)`; 数据通路 if arithmetic/mux/shift/pipe; 控制逻辑 if enable/select generation; 组合逻辑 if pure combinational assign.
@@ -147,6 +153,10 @@ Build the final JSON. For each module from `analysis_plan.json`:
 - `overview`: Pass A result
 - `blocks`: array of Pass B results, **each must include `line_start` and
   `line_end`** from the sliced blocks (match by `block_id`)
+
+**CRITICAL**: The top-level array key **MUST** be `"modules"` (not `"results"`,
+`"items"`, or any other name). annotator.py reads `data.get("modules", [])` —
+a wrong key causes silent empty output with no error message.
 
 Write to `<output_dir>/analysis_results.json`.
 

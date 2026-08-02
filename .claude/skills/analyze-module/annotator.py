@@ -5,7 +5,8 @@ annotator.py — 注释注入引擎。
      避免逐行插入的行号偏移问题。
 
 用法:
-  python3 annotator.py <sliced_modules.json> --output <work_dir> --level L2
+  python3 annotator.py <analysis_results.json> --output <work_dir> --level L2 \
+    --sliced <sliced_modules.json> --tree <module_tree.json>
 """
 
 import json
