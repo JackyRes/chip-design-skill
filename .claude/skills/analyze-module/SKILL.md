@@ -62,18 +62,29 @@ cd .claude/skills/analyze-module && python3 run.py <top_module> \
 If `--prep` was specified, **STOP** here and report: "Ready for AI analysis.
 `pending_count` modules, `total_blocks` blocks. Run again without `--prep`."
 
-### Step 2: AI Pass A — Module Overviews
+### Step 2-3: AI Analysis — Per-Module Iteration
 
-Load `analysis_plan.json`. Read `prompts/overview.md`.
+**CRITICAL**: Process modules ONE AT A TIME in a loop. Do NOT batch all modules
+into one step. Each module must complete Pass A + Pass B + checkpoint before
+moving to the next. This ensures:
+
+- Progress is visible to the user
+- Interruption can be resumed with `--resume`
+- Large designs don't lose work on mid-analysis failure
+
+Load `analysis_plan.json`. Read `prompts/overview.md` and `prompts/block.md`.
 
 For each item where `status == "pending"` and `is_skipped == false`:
 
+#### Pass A: Module Overview
+
 1. Read the module's source file (from `file_path`).
-2. Extract from the source:
-   - **Port declarations**: all `input/output/inout` lines in the module
-   - **Instance list**: `module_name inst_name (...)` lines
-   - **Block summaries**: from the `blocks` array — for each block, list its
-     `block_id`, `block_type`, and first 60 characters of `raw_code`
+2. Fill the prompt template with actual data:
+   - Replace `{{module_name}}` with the actual module name
+   - Replace `{{port_list}}` with the port declarations from the source
+   - Replace `{{instance_list}}` with submodule instantiation lines
+   - Replace `{{block_summaries}}` with `block_id`, `block_type`, and first 60 chars
+     of `raw_code` from each block in `analysis_plan.json`
 3. Analyze the module holistically. Produce a JSON object with these fields:
 
 ```json
@@ -88,17 +99,17 @@ For each item where `status == "pending"` and `is_skipped == false`:
 }
 ```
 
-Report progress: `[N/M] <module_name>: Pass A ✓`
+Report: `[N/M] <module_name>: Pass A ✓`
 
-### Step 3: AI Pass B — Block-by-Block Analysis
+#### Pass B: Block Analysis (same module, immediately after Pass A)
 
-Read `prompts/block.md`.
-
-For each non-skipped module, for each block in its `blocks` array:
+For each block in the module's `blocks` array:
 
 1. The block's `raw_code` is the complete source of one always/assign/function.
 2. The module context is the Pass A result (one_line_func + protocol + risks).
-3. Analyze the block. Produce a JSON object:
+3. Fill the block prompt template: `{{module_name}}`, `{{module_overview}}`,
+   `{{block_id}}`, `{{block_type}}`, `{{block_code}}`.
+4. Analyze the block. Produce a JSON object:
 
 ```json
 {
@@ -116,7 +127,6 @@ For each non-skipped module, for each block in its `blocks` array:
 
 **IMPORTANT**: `line_start` and `line_end` are required fields. Copy them from the
 block's entry in `analysis_plan.json` (the `blocks` array in each module item).
-They are needed by annotator.py to inject comments at the correct line positions.
 
 **Analysis rules:**
 - `func_type`: 状态机 if `case(state)` or `case(next_state)`; 数据通路 if arithmetic/mux/shift/pipe; 控制逻辑 if enable/select generation; 组合逻辑 if pure combinational assign.
@@ -124,11 +134,12 @@ They are needed by annotator.py to inject comments at the correct line positions
 - `fsm_states`: extract state names from `localparam` or `case` branches. Null if not FSM.
 - `risks`: flag latch inference, missing reset, combinational loops, CDC.
 
-Report progress after each block: `[N/M] <module_name>: X/Y blocks`
+Report after each block: `[N/M] <module_name>: X/Y blocks`
 
-### Save progress per module
+#### Checkpoint (same module, immediately after Pass B)
 
-After Pass A + Pass B complete for a module, save checkpoint:
+Save the module's Pass A + Pass B results to `analysis_results.json` incrementally,
+then update `analysis_log.json`:
 
 ```bash
 python3 -c "
@@ -142,12 +153,40 @@ with open(log_path, 'w') as f: json.dump(log, f, indent=2, ensure_ascii=False)
 "
 ```
 
-If interrupted, re-run with `--resume` — modules already `done` in
-`analysis_log.json` will be skipped.
+Report: `[N/M] <module_name>: checkpoint saved ✓`
 
-### Step 4: Assemble analysis_results.json
+#### Similar modules (optimization)
 
-Build the final JSON. For each module from `analysis_plan.json`:
+If the module has a `similar_to` field (e.g. `SM4_Decrypt` → `SM4_Encrypt`):
+
+1. Copy the Pass A result from the similar module, update `one_line_func`
+   to reflect the difference (e.g. "解密" vs "加密").
+2. Copy the Pass B results, adapting descriptions as needed for the reversed
+   logic (e.g. "逆序轮密钥").
+3. Still save to checkpoint after processing.
+
+This is the ONLY valid shortcut — all other modules must go through full
+Pass A + Pass B individually.
+
+### Large Designs (>20 modules)
+
+For designs with many modules, the per-module iteration is ESSENTIAL:
+
+- **Never skip checkpoints**: each module saved individually means a crash at
+  module 47/60 loses only module 47's work, not modules 1-46.
+- **Progress visibility**: user sees `[15/60] foo: checkpoint saved ✓` and
+  knows exactly where the analysis stands.
+- **Interleaved Pass A+B**: processing each module's Pass B immediately after
+  its Pass A means the module's source code and context are still fresh in
+  context, producing better analysis quality.
+- **Resume support**: `--resume` reads `analysis_log.json` and skips completed
+  modules. Essential for long-running analyses that may be interrupted.
+
+### Step 4: Write analysis_results.json
+
+All modules have been saved incrementally during Steps 2-3. Now assemble the
+final `analysis_results.json` from the per-module results. For each module from
+`analysis_plan.json`:
 
 - `module_name`, `file_path`, `depth`, `level`, `is_skipped`: from the plan
 - `overview`: Pass A result
@@ -211,10 +250,14 @@ hierarchy before committing to the full AI analysis.
 
 When `--resume` is specified:
 
-1. `run.py` loads `analysis_log.json` and skips modules marked `done`.
-2. In Step 2, only analyze modules with `status: "pending"`.
-3. Previously generated `ModuleOverview` and `BlockAnalysis` results are
-   preserved in `analysis_log.json` (read them back before re-generating).
+1. `run.py` loads `analysis_log.json` and skips modules marked `done` in
+   `analysis_plan.json`.
+2. During the per-module loop, only process modules with `status: "pending"`.
+3. Previously completed module results are preserved — load
+   `analysis_results.json` if it exists and merge new results into it.
+
+If `analysis_results.json` exists from a prior run, load it first so completed
+modules are preserved. Then update it incrementally as each new module finishes.
 
 ## Error Handling
 

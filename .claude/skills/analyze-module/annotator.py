@@ -11,6 +11,7 @@ annotator.py — 注释注入引擎。
 
 import json
 import os
+import re
 import sys
 import shutil
 from pathlib import Path
@@ -305,6 +306,37 @@ def annotate_file(analysis: ModuleAnalysis, output_dir: str,
     # 构建实例行号索引
     inst_idx = instance_index or {}
     ov_map = overview_map or {}
+
+    # Adjust instance lines: when there's a parameter override block before
+    # the inst_name, insert the comment before the module_type#( line instead.
+    # Strategy: walk backwards from inst_name, skip ).param(value) and ) lines,
+    # until we find module_type#(.
+    if inst_idx:
+        adjusted_inst_idx = {}
+        for line_no, (inst_name, sub_module) in list(inst_idx.items()):
+            target_line = line_no
+            j = line_no - 2  # 0-based, start from the line before inst_name
+            while j >= 0:
+                prev = original_lines[j].strip()
+                if not prev or prev.startswith('//'):
+                    j -= 1
+                    continue
+                # Found module_type#( — use this line
+                if re.match(r'^\w+\s*#\s*\(', prev):
+                    target_line = j + 1
+                    break
+                # ')' close of param block — skip and keep looking
+                if prev == ')' or prev.startswith(');'):
+                    j -= 1
+                    continue
+                # Param override line ".name(value)" — skip
+                if re.match(r'^\.\w+\s*\(', prev):
+                    j -= 1
+                    continue
+                # Anything else — not a parameterized instance, stop
+                break
+            adjusted_inst_idx[target_line] = (inst_name, sub_module)
+        inst_idx = adjusted_inst_idx
 
     # 遍历原文件，在目标行前插入注释
     for i, line in enumerate(original_lines):
