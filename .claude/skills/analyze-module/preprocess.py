@@ -88,7 +88,14 @@ def flatten_filelist(filelist_path: str) -> str:
                     _flatten(sub_path, depth + 1)
                     continue
 
-                # 保留原始行（包括 +incdir+, -v, -y 等选项和源文件路径）
+                # 源文件路径：相对路径 → 绝对路径（vlogan 从临时目录运行）
+                if not stripped.startswith('+') and not stripped.startswith('-'):
+                    if not os.path.isabs(stripped):
+                        stripped = os.path.join(f_base, stripped)
+                    flattened_lines.append(stripped)
+                    continue
+
+                # 保留选项行（+incdir+, -v, -y 等）
                 flattened_lines.append(line.rstrip('\n'))
 
     _flatten(abs_path)
